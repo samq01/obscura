@@ -232,3 +232,36 @@ async fn request_submit_validates_before_submit_and_honours_bypass_flags() {
     assert_eq!(value["formNoValidateReflection"], true);
     assert_eq!(value["formRequiredStillInvalid"], false);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn form_validation_includes_external_controls_in_tree_order() {
+    let html = r#"<!doctype html>
+      <input id="external" form="f" required>
+      <form id="f"><input id="inside" required></form>"#;
+    let (mut ctx, _page_id, server) = page(html, "validation-3").await;
+    server.await.unwrap();
+    let result = cdp(&mut ctx, 2, "Runtime.evaluate", json!({
+        "expression": r#"(() => {
+          const form = document.getElementById('f');
+          const external = document.getElementById('external');
+          const inside = document.getElementById('inside');
+          const events = [];
+          external.addEventListener('invalid', () => events.push('external'));
+          inside.addEventListener('invalid', () => events.push('inside'));
+          const controls = Array.from(form.elements).map(control => control.id);
+          return JSON.stringify({
+            valid: form.checkValidity(),
+            owner: external.form === form,
+            controls,
+            events
+          });
+        })()"#,
+        "returnByValue": true
+    }), "validation-3").await;
+    let value = json_value(&result);
+    assert_eq!(value["valid"], false);
+    assert_eq!(value["owner"], true);
+    assert_eq!(value["controls"], json!(["external", "inside"]));
+    assert_eq!(value["events"], json!(["external", "inside"]));
+}
+
