@@ -22604,8 +22604,9 @@ function _validationInputType(el) {
 function _validationCandidate(el) {
   if (!el || el.namespaceURI !== 'http://www.w3.org/1999/xhtml') return false;
   const tag = el.localName;
-  if (tag !== 'input' && tag !== 'select' && tag !== 'textarea' &&
-      tag !== 'button' && tag !== 'fieldset') return false;
+  // Buttons, fieldsets and outputs expose ValidityState but are barred from
+  // constraint validation. Only input/select/textarea are candidates here.
+  if (tag !== 'input' && tag !== 'select' && tag !== 'textarea') return false;
   if (tag === 'input' && _VALIDITY_BARRED_INPUT_TYPES.has(_validationInputType(el))) return false;
   if (_isActuallyDisabled(el)) return false;
   if (tag === 'textarea' && el.hasAttribute('readonly')) return false;
@@ -22773,10 +22774,17 @@ function _validityObject(el) {
   let validity = _ns_validityCache.get(el);
   if (!validity) {
     validity = new ValidityState();
+    // ValidityState is a live, read-only view. Pages commonly retain a
+    // reference to input.validity and inspect it after changing the control.
+    for (const flag of _VALIDITY_FLAGS) {
+      Object.defineProperty(validity, flag, {
+        get() { return _calculateValidity(el)[flag]; },
+        enumerable: true,
+        configurable: false,
+      });
+    }
     _ns_validityCache.set(el, validity);
   }
-  const state = _calculateValidity(el);
-  for (const flag of _VALIDITY_FLAGS) validity[flag] = state[flag];
   return validity;
 }
 
@@ -22799,7 +22807,11 @@ function _validateFormControls(form) {
   return valid;
 }
 
-Object.defineProperties(Element.prototype, {
+const _validityControlPrototypes = [
+  HTMLInputElement.prototype, HTMLSelectElement.prototype, HTMLTextAreaElement.prototype,
+  HTMLButtonElement.prototype, HTMLFieldSetElement.prototype, HTMLOutputElement.prototype,
+];
+const _validityDescriptors = {
   validity: {
     get() { return _validityObject(this); },
     enumerable: true, configurable: true,
@@ -22827,27 +22839,30 @@ Object.defineProperties(Element.prototype, {
     },
     enumerable: true, configurable: true,
   },
-});
-
-Element.prototype.checkValidity = function checkValidity() {
-  if (this && this.localName === 'form') return _validateFormControls(this);
-  return _checkValidityForElement(this);
+  checkValidity: {
+    value: function checkValidity() { return _checkValidityForElement(this); },
+    writable: true, configurable: true,
+  },
+  reportValidity: {
+    value: function reportValidity() { return _checkValidityForElement(this); },
+    writable: true, configurable: true,
+  },
+  setCustomValidity: {
+    value: function setCustomValidity(message) {
+      if (!this || typeof this.localName !== 'string') throw new TypeError('Illegal invocation');
+      const value = String(message);
+      if (value === '') _ns_customValidityMsg.delete(this);
+      else _ns_customValidityMsg.set(this, value);
+    },
+    writable: true, configurable: true,
+  },
 };
-_markNative(Element.prototype.checkValidity);
-
-Element.prototype.reportValidity = function reportValidity() {
-  if (this && this.localName === 'form') return _validateFormControls(this);
-  return _checkValidityForElement(this);
-};
-_markNative(Element.prototype.reportValidity);
-
-Element.prototype.setCustomValidity = function setCustomValidity(message) {
-  if (!this || typeof this.localName !== 'string') throw new TypeError('Illegal invocation');
-  const value = String(message);
-  if (value === '') _ns_customValidityMsg.delete(this);
-  else _ns_customValidityMsg.set(this, value);
-};
-_markNative(Element.prototype.setCustomValidity);
+for (const proto of _validityControlPrototypes) {
+  Object.defineProperties(proto, _validityDescriptors);
+}
+for (const method of ['checkValidity', 'reportValidity', 'setCustomValidity']) {
+  for (const proto of _validityControlPrototypes) _markNative(proto[method]);
+}
 
 function _reflectBooleanAttribute(attribute) {
   return {
@@ -22868,18 +22883,8 @@ for (const proto of [
 }
 Object.defineProperty(HTMLInputElement.prototype, 'formNoValidate',
   _reflectBooleanAttribute('formnovalidate'));
-Object.defineProperty(Element.prototype, 'formNoValidate', {
-  get() {
-    if (this.localName !== 'button') return undefined;
-    return this.hasAttribute('formnovalidate');
-  },
-  set(value) {
-    if (this.localName !== 'button') throw new TypeError('Illegal invocation');
-    if (value) this.setAttribute('formnovalidate', '');
-    else this.removeAttribute('formnovalidate');
-  },
-  enumerable: true, configurable: true,
-});
+Object.defineProperty(HTMLButtonElement.prototype, 'formNoValidate',
+  _reflectBooleanAttribute('formnovalidate'));
 Object.defineProperty(HTMLFormElement.prototype, 'noValidate',
   _reflectBooleanAttribute('novalidate'));
 Object.defineProperties(HTMLFormElement.prototype, {
