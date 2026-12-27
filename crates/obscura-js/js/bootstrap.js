@@ -2408,7 +2408,16 @@ function _domEventDispatch(target, event, authorDispatch = false) {
   }
 }
 
+const _ns_userEditedControls = new WeakSet();
+
 function _dispatchDomEvent(target, event, authorDispatch = false) {
+  // Only trusted, engine-originated input events represent user edits.
+  // Script-assigned value and authored dispatchEvent(new Event('input')) do
+  // not activate minlength/maxlength validation.
+  if (event && event.type === 'input' && event.isTrusted && target &&
+      (target.localName === 'input' || target.localName === 'textarea')) {
+    _ns_userEditedControls.add(target);
+  }
   if (_cache.get(target._nid) !== target) {
     const dispatch = _documentRealmMember(target, 'dispatchDomEvent');
     if (dispatch) return dispatch.call(target, event, authorDispatch);
@@ -15651,6 +15660,9 @@ globalThis.HTMLFormElement = class HTMLFormElement extends Element {
   reset() {
     if (!this.dispatchEvent(new Event('reset', { bubbles: true, cancelable: true }))) return;
     for (const f of this.elements) {
+      if (f.localName === 'input' || f.localName === 'textarea') {
+        _ns_userEditedControls.delete(f);
+      }
       if (f.localName === 'input') {
         const type = (f.getAttribute('type') || 'text').toLowerCase();
         if (type === 'checkbox' || type === 'radio') {
@@ -22726,7 +22738,7 @@ function _calculateValidity(el) {
         }
       }
 
-      if (_VALIDITY_TEXT_TYPES.has(type)) {
+      if (_VALIDITY_TEXT_TYPES.has(type) && _ns_userEditedControls.has(el)) {
         const minLength = el.getAttribute('minlength');
         const maxLength = el.getAttribute('maxlength');
         if (value !== '' && minLength !== null && /^\d+$/.test(minLength)) {
@@ -22771,7 +22783,7 @@ function _calculateValidity(el) {
           }
         }
       }
-    } else if (tag === 'textarea') {
+    } else if (tag === 'textarea' && _ns_userEditedControls.has(el)) {
       const minLength = el.getAttribute('minlength');
       const maxLength = el.getAttribute('maxlength');
       if (value !== '' && minLength !== null && /^\d+$/.test(minLength)) {
