@@ -89,9 +89,11 @@ async fn control_validity_is_live_and_dispatches_invalid_events() {
             eventBubbles: invalidEvents[0] && invalidEvents[0].bubbles,
             eventCancelable: invalidEvents[0] && invalidEvents[0].cancelable
           };
+          const retainedValidity = required.validity;
           required.value = 'present';
           const afterValue = {
             valueMissing: required.validity.valueMissing,
+            retainedReferenceLive: retainedValidity.valueMissing === false,
             valid: required.validity.valid,
             check: required.checkValidity()
           };
@@ -123,7 +125,16 @@ async fn control_validity_is_live_and_dispatches_invalid_events() {
             textareaMissing: textarea.validity.valueMissing,
             selectMissing: select.validity.valueMissing,
             custom, customCleared: [required.validity.customError, required.validity.valid],
-            requiredDoesNotReflectOnDiv: !('required' in document.createElement('div'))
+            requiredDoesNotReflectOnDiv: !('required' in document.createElement('div')),
+            divHasNoConstraintValidation: !('validity' in document.createElement('div')) &&
+              !('checkValidity' in document.createElement('div')) &&
+              !('setCustomValidity' in document.createElement('div')),
+            barredInterfaces: (() => {
+              const button = document.createElement('button');
+              const fieldset = document.createElement('fieldset');
+              const output = document.createElement('output');
+              return [button, fieldset, output].map(el => [el.willValidate, el.validity.valid, el.checkValidity()]);
+            })()
           });
         })()"#,
         "returnByValue": true
@@ -137,7 +148,7 @@ async fn control_validity_is_live_and_dispatches_invalid_events() {
     assert_eq!(value["initial"]["invalidEvents"], 1);
     assert_eq!(value["initial"]["eventBubbles"], false);
     assert_eq!(value["initial"]["eventCancelable"], true);
-    assert_eq!(value["afterValue"], json!({"valueMissing":false,"valid":true,"check":true}));
+    assert_eq!(value["afterValue"], json!({"valueMissing":false,"retainedReferenceLive":true,"valid":true,"check":true}));
     assert_eq!(value["emailMismatch"], true);
     assert_eq!(value["patternMismatch"], true);
     assert_eq!(value["stepMismatch"], true);
@@ -150,6 +161,8 @@ async fn control_validity_is_live_and_dispatches_invalid_events() {
     assert_eq!(value["custom"], json!({"flag":true,"valid":false,"message":"Custom message"}));
     assert_eq!(value["customCleared"], json!([false,true]));
     assert_eq!(value["requiredDoesNotReflectOnDiv"], true);
+    assert_eq!(value["divHasNoConstraintValidation"], true);
+    assert_eq!(value["barredInterfaces"], json!([[false,true,true],[false,true,true],[false,true,true]]));
 }
 
 #[tokio::test(flavor = "current_thread")]
