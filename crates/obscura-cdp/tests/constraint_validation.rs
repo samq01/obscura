@@ -314,3 +314,45 @@ async fn form_validation_includes_external_controls_in_tree_order() {
     assert_eq!(value["events"], json!(["external", "inside"]));
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn length_constraints_require_user_edit_and_reset_clears_dirty_state() {
+    let html = r#"<!doctype html><form id="f">
+      <input id="short" minlength="4" value="abc">
+      <input id="long" maxlength="3" value="abcdef">
+      <textarea id="area" minlength="4">abc</textarea>
+    </form>"#;
+    let (mut ctx, _page_id, server) = page(html, "validation-4").await;
+    server.await.unwrap();
+    let result = cdp(&mut ctx, 2, "Runtime.evaluate", json!({
+        "expression": r#"(() => {
+          const form = document.getElementById('f');
+          const short = document.getElementById('short');
+          const long = document.getElementById('long');
+          const area = document.getElementById('area');
+          const initial = [short.validity.tooShort, long.validity.tooLong, area.validity.tooShort];
+          short.value = 'x';
+          long.value = 'longer';
+          area.value = 'x';
+          const scripted = [short.validity.tooShort, long.validity.tooLong, area.validity.tooShort];
+          const userEdit = element => {
+            const event = __obscura_markTrusted(new Event('input', {bubbles:true}));
+            __obscura_dispatchDomEvent(element, event);
+          };
+          userEdit(short);
+          userEdit(long);
+          userEdit(area);
+          const afterUserEdit = [short.validity.tooShort, long.validity.tooLong, area.validity.tooShort];
+          form.reset();
+          area.value = 'x';
+          const afterReset = [short.validity.tooShort, long.validity.tooLong, area.validity.tooShort];
+          return JSON.stringify({initial, scripted, afterUserEdit, afterReset});
+        })()"#,
+        "returnByValue": true
+    }), "validation-4").await;
+    let value = json_value(&result);
+    assert_eq!(value["initial"], json!([false, false, false]));
+    assert_eq!(value["scripted"], json!([false, false, false]));
+    assert_eq!(value["afterUserEdit"], json!([true, true, true]));
+    assert_eq!(value["afterReset"], json!([false, false, false]));
+}
+
