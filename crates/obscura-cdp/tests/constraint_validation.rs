@@ -67,6 +67,9 @@ async fn control_validity_is_live_and_dispatches_invalid_events() {
       <input id="readonly" required readonly>
       <input id="hidden" type="hidden" required>
       <input id="check" type="checkbox" required>
+      <input id="radioRequired" type="radio" name="choices" required>
+      <input id="radioPeer" type="radio" name="choices">
+      <input id="radioOptional" type="radio" name="optional">
       <textarea id="message" required></textarea>
       <select id="choice" required><option value="">Choose</option><option value="yes">Yes</option></select>
     </form>"#;
@@ -104,6 +107,9 @@ async fn control_validity_is_live_and_dispatches_invalid_events() {
           const readonly = get('readonly');
           const hidden = get('hidden');
           const checkbox = get('check');
+          const radioRequired = get('radioRequired');
+          const radioPeer = get('radioPeer');
+          const radioOptional = get('radioOptional');
           const textarea = get('message');
           const select = get('choice');
           required.setCustomValidity('Custom message');
@@ -122,6 +128,9 @@ async fn control_validity_is_live_and_dispatches_invalid_events() {
             readonly: [readonly.willValidate, readonly.checkValidity()],
             hidden: [hidden.willValidate, hidden.checkValidity()],
             checkboxMissing: checkbox.validity.valueMissing,
+            radioRequiredMissing: radioRequired.validity.valueMissing,
+            radioPeerMissing: radioPeer.validity.valueMissing,
+            radioOptionalMissing: radioOptional.validity.valueMissing,
             textareaMissing: textarea.validity.valueMissing,
             selectMissing: select.validity.valueMissing,
             custom, customCleared: [required.validity.customError, required.validity.valid],
@@ -156,6 +165,9 @@ async fn control_validity_is_live_and_dispatches_invalid_events() {
     assert_eq!(value["readonly"], json!([false,true]));
     assert_eq!(value["hidden"], json!([false,true]));
     assert_eq!(value["checkboxMissing"], true);
+    assert_eq!(value["radioRequiredMissing"], true);
+    assert_eq!(value["radioPeerMissing"], true);
+    assert_eq!(value["radioOptionalMissing"], false);
     assert_eq!(value["textareaMissing"], true);
     assert_eq!(value["selectMissing"], true);
     assert_eq!(value["custom"], json!({"flag":true,"valid":false,"message":"Custom message"}));
