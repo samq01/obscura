@@ -22664,14 +22664,18 @@ function _calculateValidity(el) {
   if (_validationCandidate(el)) {
     const tag = el.localName;
     const value = String(el.value == null ? '' : el.value);
-    if (el.hasAttribute('required')) {
+    const inputType = tag === 'input' ? _validationInputType(el) : '';
+    const radioGroup = inputType === 'radio' ? _validationRadioGroup(el) : null;
+    const required = el.hasAttribute('required') ||
+      (radioGroup && radioGroup.some(control => control.hasAttribute('required')));
+    if (required) {
       if (tag === 'input') {
-        const type = _validationInputType(el);
+        const type = inputType;
         if (type === 'checkbox') state.valueMissing = !el.checked;
         else if (type === 'radio') {
-          const group = _validationRadioGroup(el);
-          const groupRequiresChoice = group.some(control => control.hasAttribute('required'));
-          state.valueMissing = groupRequiresChoice && !group.some(control => control.checked);
+          const group = radioGroup || [el];
+          state.valueMissing = group.some(control => control.hasAttribute('required')) &&
+            !group.some(control => control.checked);
         } else if (type === 'file') {
           state.valueMissing = !el.files || el.files.length === 0;
         } else {
@@ -22685,8 +22689,13 @@ function _calculateValidity(el) {
                option.parentElement.disabled))
           );
         } else {
-          const selected = el.selectedIndex >= 0 ? el.options[el.selectedIndex] : null;
-          state.valueMissing = !selected || String(selected.value ?? selected.textContent ?? '') === '';
+          const options = Array.from(el.options || []);
+          const selected = el.selectedIndex >= 0 ? options[el.selectedIndex] : null;
+          const first = options[0] || null;
+          const displaySize = Math.max(1, parseInt(el.getAttribute('size') || '1', 10) || 1);
+          const placeholder = !!first && selected === first && first.value === '' &&
+            !first.disabled && displaySize === 1;
+          state.valueMissing = !selected || placeholder;
         }
       } else if (tag === 'textarea') {
         state.valueMissing = value === '';
