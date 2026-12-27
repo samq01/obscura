@@ -22640,7 +22640,9 @@ function _validationRadioGroup(el) {
   } else {
     const root = el.getRootNode ? el.getRootNode() : el.ownerDocument;
     if (root && root.querySelectorAll) {
-      candidates = Array.from(root.querySelectorAll('input[type="radio"]'));
+      // Filter by the normalized HTML input state below; CSS attribute
+      // selectors are case-sensitive here and can miss type="RADIO".
+      candidates = Array.from(root.querySelectorAll('input'));
     }
   }
   const root = el.getRootNode ? el.getRootNode() : el.ownerDocument;
