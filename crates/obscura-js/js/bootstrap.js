@@ -22706,7 +22706,7 @@ function _calculateValidity(el) {
     if (tag === 'input') {
       const type = _validationInputType(el);
       if (type === 'email' && value !== '') {
-        const emailPattern = /^[a-zA-Z0-9.!#$%&'*+/=?^_{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*$/;
+        const emailPattern = /^(?:[a-zA-Z0-9!#$%&'*+/=?^_\`{|}~-]+(?:\.[a-zA-Z0-9!#$%&'*+/=?^_\`{|}~-]+)*)@[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*$/;
         const values = el.hasAttribute('multiple') ? value.split(',').map(part => part.trim()) : [value.trim()];
         state.typeMismatch = values.some(part => !emailPattern.test(part));
       } else if (type === 'url' && value !== '') {
@@ -22717,7 +22717,7 @@ function _calculateValidity(el) {
         const pattern = el.getAttribute('pattern') || '';
         if (pattern !== '') {
           try {
-            state.patternMismatch = !(new RegExp('^(?:' + pattern + ')$', 'u')).test(value);
+            state.patternMismatch = !(new RegExp('^(?:' + pattern + ')(?![\s\S])', 'u')).test(value);
           } catch (_) {
             // Invalid HTML patterns are ignored rather than making the control invalid.
           }
@@ -22803,11 +22803,11 @@ function _validityObject(el) {
 }
 
 function _isValidityControl(el) {
-  return !!el && el.nodeType === 1 &&
-    el.namespaceURI === 'http://www.w3.org/1999/xhtml' &&
-    (el.localName === 'input' || el.localName === 'select' ||
-     el.localName === 'textarea' || el.localName === 'button' ||
-     el.localName === 'fieldset' || el.localName === 'output');
+  if (!el || typeof el._nid !== 'number' || _nodeCacheGet(el._nid) !== el) return false;
+  if (el.namespaceURI !== 'http://www.w3.org/1999/xhtml') return false;
+  return el.localName === 'input' || el.localName === 'select' ||
+    el.localName === 'textarea' || el.localName === 'button' ||
+    el.localName === 'fieldset' || el.localName === 'output';
 }
 
 function _checkValidityForElement(el) {
@@ -22836,15 +22836,22 @@ const _validityControlPrototypes = [
 ];
 const _validityDescriptors = {
   validity: {
-    get() { return _validityObject(this); },
+    get() {
+      if (!_isValidityControl(this)) throw new TypeError('Illegal invocation');
+      return _validityObject(this);
+    },
     enumerable: true, configurable: true,
   },
   willValidate: {
-    get() { return _validationCandidate(this); },
+    get() {
+      if (!_isValidityControl(this)) throw new TypeError('Illegal invocation');
+      return _validationCandidate(this);
+    },
     enumerable: true, configurable: true,
   },
   validationMessage: {
     get() {
+      if (!_isValidityControl(this)) throw new TypeError('Illegal invocation');
       const custom = _ns_customValidityMsg.get(this);
       if (custom) return custom;
       const state = _calculateValidity(this);
