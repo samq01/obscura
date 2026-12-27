@@ -2408,7 +2408,16 @@ function _domEventDispatch(target, event, authorDispatch = false) {
   }
 }
 
+const _ns_userEditedControls = new WeakSet();
+
 function _dispatchDomEvent(target, event, authorDispatch = false) {
+  // Only trusted, engine-originated input events represent user edits.
+  // Script-assigned value and authored dispatchEvent(new Event('input')) do
+  // not activate minlength/maxlength validation.
+  if (event && event.type === 'input' && event.isTrusted && target &&
+      (target.localName === 'input' || target.localName === 'textarea')) {
+    _ns_userEditedControls.add(target);
+  }
   if (_cache.get(target._nid) !== target) {
     const dispatch = _documentRealmMember(target, 'dispatchDomEvent');
     if (dispatch) return dispatch.call(target, event, authorDispatch);
@@ -6061,6 +6070,7 @@ class Element extends Node {
         );
       }
     }
+    if (!this.noValidate && !(submitter && submitter.formNoValidate) && !_validateFormControls(this)) return;
     const cancelled = !this.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     if (cancelled) return;
     this._navigateSubmit(submitter);
@@ -15650,6 +15660,9 @@ globalThis.HTMLFormElement = class HTMLFormElement extends Element {
   reset() {
     if (!this.dispatchEvent(new Event('reset', { bubbles: true, cancelable: true }))) return;
     for (const f of this.elements) {
+      if (f.localName === 'input' || f.localName === 'textarea') {
+        _ns_userEditedControls.delete(f);
+      }
       if (f.localName === 'input') {
         const type = (f.getAttribute('type') || 'text').toLowerCase();
         if (type === 'checkbox' || type === 'radio') {
@@ -22573,78 +22586,369 @@ if (typeof ValidityState === 'undefined') {
   };
 }
 
-// Validity and validation message storage on elements
+// Constraint validation state. Flags are derived from live control state on
+// every read; only custom validity messages are persistent author state.
 const _ns_validityCache = new WeakMap();
 const _ns_customValidityMsg = new WeakMap();
+const _VALIDITY_FLAGS = [
+  'badInput', 'customError', 'patternMismatch', 'rangeOverflow',
+  'rangeUnderflow', 'stepMismatch', 'tooLong', 'tooShort',
+  'typeMismatch', 'valueMissing', 'valid',
+];
+const _VALIDITY_TEXT_TYPES = new Set(['text', 'search', 'tel', 'url', 'email', 'password']);
+const _VALIDITY_READONLY_TYPES = new Set([
+  'text', 'search', 'tel', 'url', 'email', 'password',
+  'date', 'month', 'week', 'time', 'datetime-local', 'number',
+]);
+const _VALIDITY_BARRED_INPUT_TYPES = new Set(['hidden', 'button', 'submit', 'reset', 'image']);
+const _VALIDITY_INPUT_TYPES = new Set([
+  'text', 'search', 'tel', 'url', 'email', 'password', 'date',
+  'month', 'week', 'time', 'datetime-local', 'number', 'range',
+  'color', 'checkbox', 'radio', 'file', 'hidden', 'button',
+  'submit', 'reset', 'image',
+]);
 
-// Element.prototype.validity - returns cached ValidityState for the element
-if (!Element.prototype.validity) {
-  Object.defineProperty(Element.prototype, 'validity', {
-    get: function() {
-      if (!_ns_validityCache.has(this)) {
-        _ns_validityCache.set(this, new ValidityState());
-      }
-      return _ns_validityCache.get(this);
-    },
-    enumerable: true,
-    configurable: true
-  });
+function _validationInputType(el) {
+  const raw = (el.getAttribute('type') || 'text').toLowerCase();
+  return _VALIDITY_INPUT_TYPES.has(raw) ? raw : 'text';
 }
 
-// Element.prototype.willValidate - whether element is subject to constraint validation
-if (!Element.prototype.willValidate) {
-  Object.defineProperty(Element.prototype, 'willValidate', {
-    get: function() {
-      return true;
-    },
-    enumerable: true,
-    configurable: true
-  });
+function _validationCandidate(el) {
+  if (!el || el.namespaceURI !== 'http://www.w3.org/1999/xhtml') return false;
+  const tag = el.localName;
+  // Buttons, fieldsets and outputs expose ValidityState but are barred from
+  // constraint validation. Only input/select/textarea are candidates here.
+  if (tag !== 'input' && tag !== 'select' && tag !== 'textarea') return false;
+  if (tag === 'input' && _VALIDITY_BARRED_INPUT_TYPES.has(_validationInputType(el))) return false;
+  if (_isActuallyDisabled(el)) return false;
+  if (tag === 'textarea' && el.hasAttribute('readonly')) return false;
+  if (tag === 'input' && el.hasAttribute('readonly') &&
+      _VALIDITY_READONLY_TYPES.has(_validationInputType(el))) return false;
+  for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+    if (parent.localName === 'datalist') return false;
+  }
+  return true;
 }
 
-// Element.prototype.validationMessage - custom validation message if set
-if (!Element.prototype.validationMessage) {
-  Object.defineProperty(Element.prototype, 'validationMessage', {
-    get: function() {
-      return _ns_customValidityMsg.get(this) || '';
-    },
-    enumerable: true,
-    configurable: true
-  });
+function _validationNumber(type, value) {
+  if (typeof _inputParseNumber === 'function' && _INPUT_NUM_TYPES[type]) {
+    return _inputParseNumber(type, value);
+  }
+  if (type === 'number' || type === 'range') {
+    if (String(value).trim() === '') return NaN;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : NaN;
+  }
+  return NaN;
 }
 
-// Element.prototype.checkValidity - stub returns true
-if (!Element.prototype.checkValidity) {
-  Element.prototype.checkValidity = function checkValidity() {
-    return true;
-  };
-  _markNative(Element.prototype.checkValidity);
-}
-
-// Element.prototype.reportValidity - stub returns true
-if (!Element.prototype.reportValidity) {
-  Element.prototype.reportValidity = function reportValidity() {
-    return true;
-  };
-  _markNative(Element.prototype.reportValidity);
-}
-
-// Element.prototype.setCustomValidity - set custom validation message
-if (!Element.prototype.setCustomValidity) {
-  Element.prototype.setCustomValidity = function setCustomValidity(msg) {
-    const validity = this.validity;
-    if (msg && msg.length > 0) {
-      _ns_customValidityMsg.set(this, msg);
-      validity.customError = true;
-      validity.valid = false;
-    } else {
-      _ns_customValidityMsg.delete(this);
-      validity.customError = false;
-      validity.valid = true;
+function _validationRadioGroup(el) {
+  const name = el.getAttribute('name') || '';
+  if (!name) return [el];
+  const form = el.form;
+  let candidates = [];
+  if (form && form.elements) {
+    candidates = Array.from(form.elements);
+  } else {
+    const root = el.getRootNode ? el.getRootNode() : el.ownerDocument;
+    if (root && root.querySelectorAll) {
+      // Filter by the normalized HTML input state below; CSS attribute
+      // selectors are case-sensitive here and can miss type="RADIO".
+      candidates = Array.from(root.querySelectorAll('input'));
     }
-  };
-  _markNative(Element.prototype.setCustomValidity);
+  }
+  const root = el.getRootNode ? el.getRootNode() : el.ownerDocument;
+  return candidates.filter(candidate =>
+    candidate && candidate.localName === 'input' &&
+    _validationInputType(candidate) === 'radio' &&
+    (candidate.getAttribute('name') || '') === name &&
+    candidate.form === form &&
+    (candidate.getRootNode ? candidate.getRootNode() : candidate.ownerDocument) === root
+  );
 }
+
+function _calculateValidity(el) {
+  const state = {
+    badInput: false,
+    customError: _ns_customValidityMsg.has(el) && _ns_customValidityMsg.get(el) !== '',
+    patternMismatch: false, rangeOverflow: false, rangeUnderflow: false,
+    stepMismatch: false, tooLong: false, tooShort: false,
+    typeMismatch: false, valueMissing: false, valid: true,
+  };
+  if (_validationCandidate(el)) {
+    const tag = el.localName;
+    const value = String(el.value == null ? '' : el.value);
+    const inputType = tag === 'input' ? _validationInputType(el) : '';
+    const radioGroup = inputType === 'radio' ? _validationRadioGroup(el) : null;
+    const required = el.hasAttribute('required') ||
+      (radioGroup && radioGroup.some(control => control.hasAttribute('required')));
+    if (required) {
+      if (tag === 'input') {
+        const type = inputType;
+        if (type === 'checkbox') state.valueMissing = !el.checked;
+        else if (type === 'radio') {
+          const group = radioGroup || [el];
+          state.valueMissing = group.some(control => control.hasAttribute('required')) &&
+            !group.some(control => control.checked);
+        } else if (type === 'file') {
+          state.valueMissing = !el.files || el.files.length === 0;
+        } else {
+          state.valueMissing = value === '';
+        }
+      } else if (tag === 'select') {
+        if (el.hasAttribute('multiple')) {
+          state.valueMissing = !Array.from(el.options || []).some(option =>
+            option.selected && !(option.disabled ||
+              (option.parentElement && option.parentElement.localName === 'optgroup' &&
+               option.parentElement.disabled))
+          );
+        } else {
+          const options = Array.from(el.options || []);
+          const selected = el.selectedIndex >= 0 ? options[el.selectedIndex] : null;
+          const first = options[0] || null;
+          const displaySize = Math.max(1, parseInt(el.getAttribute('size') || '1', 10) || 1);
+          const placeholder = !!first && selected === first && first.value === '' &&
+            (!first.parentElement || first.parentElement.localName !== 'optgroup') &&
+            displaySize === 1;
+          state.valueMissing = !selected || placeholder;
+        }
+      } else if (tag === 'textarea') {
+        state.valueMissing = value === '';
+      }
+    }
+
+    if (tag === 'input') {
+      const type = _validationInputType(el);
+      if (type === 'email' && value !== '') {
+        const emailPattern = /^(?:[a-zA-Z0-9!#$%&'*+/=?^_\`{|}~-]+(?:\.[a-zA-Z0-9!#$%&'*+/=?^_\`{|}~-]+)*)@[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*$/;
+        const values = el.hasAttribute('multiple') ? value.split(',').map(part => part.trim()) : [value.trim()];
+        state.typeMismatch = values.some(part => !emailPattern.test(part));
+      } else if (type === 'url' && value !== '') {
+        try { new URL(value); } catch (_) { state.typeMismatch = true; }
+      }
+
+      if (_VALIDITY_TEXT_TYPES.has(type) && value !== '' && el.hasAttribute('pattern')) {
+        const pattern = el.getAttribute('pattern') || '';
+        if (pattern !== '') {
+          try {
+            state.patternMismatch = !(new RegExp('^(?:' + pattern + ')(?![\\s\\S])', 'u')).test(value);
+          } catch (_) {
+            // Invalid HTML patterns are ignored rather than making the control invalid.
+          }
+        }
+      }
+
+      if (_VALIDITY_TEXT_TYPES.has(type) && _ns_userEditedControls.has(el)) {
+        const minLength = el.getAttribute('minlength');
+        const maxLength = el.getAttribute('maxlength');
+        if (value !== '' && minLength !== null && /^\d+$/.test(minLength)) {
+          state.tooShort = value.length < Number(minLength);
+        }
+        if (maxLength !== null && /^\d+$/.test(maxLength)) {
+          state.tooLong = value.length > Number(maxLength);
+        }
+      }
+
+      if (_INPUT_NUM_TYPES[type]) {
+        const number = _validationNumber(type, value);
+        if (value !== '' && Number.isNaN(number)) state.badInput = true;
+        if (!Number.isNaN(number) && type !== 'range') {
+          const minAttr = el.getAttribute('min');
+          const maxAttr = el.getAttribute('max');
+          const min = minAttr === null ? NaN : _validationNumber(type, minAttr);
+          const max = maxAttr === null ? NaN : _validationNumber(type, maxAttr);
+          if (!Number.isNaN(min) && number < min) state.rangeUnderflow = true;
+          if (!Number.isNaN(max) && number > max) state.rangeOverflow = true;
+
+          const stepAttr = el.getAttribute('step');
+          if (!(stepAttr && stepAttr.trim().toLowerCase() === 'any')) {
+            let step = _INPUT_STEP_DEFAULT[type] || 1;
+            if (stepAttr !== null) {
+              const parsedStep = Number(stepAttr);
+              if (Number.isFinite(parsedStep) && parsedStep > 0) step = parsedStep;
+            }
+            const scale = _INPUT_STEP_SCALE[type] || 1;
+            let base = !Number.isNaN(min) ? min : NaN;
+            if (Number.isNaN(base)) {
+              const valueAttr = el.getAttribute('value');
+              if (valueAttr !== null) base = _validationNumber(type, valueAttr);
+              // week step base defaults to 1970-W01 (whose Monday is
+              // 1969-12-29 UTC), not the Unix epoch.
+              else if (type === 'week') base = _validationNumber('week', '1970-W01');
+              else base = 0;
+              if (Number.isNaN(base)) base = 0;
+            }
+            const quotient = (number - base) / (step * scale);
+            if (Math.abs(quotient - Math.round(quotient)) > 1e-7) state.stepMismatch = true;
+          }
+        }
+      }
+    } else if (tag === 'textarea' && _ns_userEditedControls.has(el)) {
+      const minLength = el.getAttribute('minlength');
+      const maxLength = el.getAttribute('maxlength');
+      if (value !== '' && minLength !== null && /^\d+$/.test(minLength)) {
+        state.tooShort = value.length < Number(minLength);
+      }
+      if (maxLength !== null && /^\d+$/.test(maxLength)) {
+        state.tooLong = value.length > Number(maxLength);
+      }
+    }
+  }
+  state.valid = !_VALIDITY_FLAGS.some(flag => flag !== 'valid' && state[flag]);
+  return state;
+}
+
+function _validityObject(el) {
+  let validity = _ns_validityCache.get(el);
+  if (!validity) {
+    validity = new ValidityState();
+    // ValidityState is a live, read-only view. Pages commonly retain a
+    // reference to input.validity and inspect it after changing the control.
+    for (const flag of _VALIDITY_FLAGS) {
+      Object.defineProperty(validity, flag, {
+        get() { return _calculateValidity(el)[flag]; },
+        enumerable: true,
+        configurable: false,
+      });
+    }
+    _ns_validityCache.set(el, validity);
+  }
+  return validity;
+}
+
+function _isValidityControl(el) {
+  if (!el || typeof el._nid !== 'number' || _nodeCacheGet(el._nid) !== el) return false;
+  if (el.namespaceURI !== 'http://www.w3.org/1999/xhtml') return false;
+  return el.localName === 'input' || el.localName === 'select' ||
+    el.localName === 'textarea' || el.localName === 'button' ||
+    el.localName === 'fieldset' || el.localName === 'output';
+}
+
+function _checkValidityForElement(el) {
+  if (!_isValidityControl(el)) throw new TypeError('Illegal invocation');
+  if (!_validationCandidate(el)) return true;
+  if (_validityObject(el).valid) return true;
+  // invalid is cancelable and non-bubbling. Native validation popups are not
+  // available in this headless engine, so reportValidity shares this algorithm.
+  el.dispatchEvent(new Event('invalid', { cancelable: true }));
+  return false;
+}
+
+function _validateFormControls(form) {
+  let valid = true;
+  const controls = _formControls(form);
+  for (let i = 0; i < controls.length; i++) {
+    const control = controls[i];
+    if (control && control.willValidate && !_checkValidityForElement(control)) valid = false;
+  }
+  return valid;
+}
+
+const _validityControlPrototypes = [
+  HTMLInputElement.prototype, HTMLSelectElement.prototype, HTMLTextAreaElement.prototype,
+  HTMLButtonElement.prototype, HTMLFieldSetElement.prototype, HTMLOutputElement.prototype,
+];
+const _validityDescriptors = {
+  validity: {
+    get() {
+      if (!_isValidityControl(this)) throw new TypeError('Illegal invocation');
+      return _validityObject(this);
+    },
+    enumerable: true, configurable: true,
+  },
+  willValidate: {
+    get() {
+      if (!_isValidityControl(this)) throw new TypeError('Illegal invocation');
+      return _validationCandidate(this);
+    },
+    enumerable: true, configurable: true,
+  },
+  validationMessage: {
+    get() {
+      if (!_isValidityControl(this)) throw new TypeError('Illegal invocation');
+      const custom = _ns_customValidityMsg.get(this);
+      if (custom) return custom;
+      const state = _calculateValidity(this);
+      if (state.valid) return '';
+      if (state.valueMissing) return 'Please fill out this field.';
+      if (state.typeMismatch) return 'Please enter a valid value.';
+      if (state.patternMismatch) return 'Please match the requested format.';
+      if (state.rangeUnderflow) return 'Value is below the minimum allowed.';
+      if (state.rangeOverflow) return 'Value is above the maximum allowed.';
+      if (state.stepMismatch) return 'Please enter a valid step value.';
+      if (state.tooShort) return 'Please lengthen this text.';
+      if (state.tooLong) return 'Please shorten this text.';
+      if (state.badInput) return 'Please enter a number.';
+      return 'The value is invalid.';
+    },
+    enumerable: true, configurable: true,
+  },
+  checkValidity: {
+    value: function checkValidity() { return _checkValidityForElement(this); },
+    writable: true, configurable: true,
+  },
+  reportValidity: {
+    value: function reportValidity() { return _checkValidityForElement(this); },
+    writable: true, configurable: true,
+  },
+  setCustomValidity: {
+    value: function setCustomValidity(message) {
+      if (!_isValidityControl(this)) throw new TypeError('Illegal invocation');
+      const value = String(message);
+      if (value === '') _ns_customValidityMsg.delete(this);
+      else _ns_customValidityMsg.set(this, value);
+    },
+    writable: true, configurable: true,
+  },
+};
+for (const proto of _validityControlPrototypes) {
+  Object.defineProperties(proto, _validityDescriptors);
+}
+for (const method of ['checkValidity', 'reportValidity', 'setCustomValidity']) {
+  for (const proto of _validityControlPrototypes) _markNative(proto[method]);
+}
+
+function _reflectBooleanAttribute(attribute) {
+  return {
+    get() { return this.hasAttribute(attribute); },
+    set(value) {
+      if (value) this.setAttribute(attribute, '');
+      else this.removeAttribute(attribute);
+    },
+    enumerable: true,
+    configurable: true,
+  };
+}
+// required is an IDL boolean reflector on input, select, and textarea only.
+for (const proto of [
+  HTMLInputElement.prototype, HTMLSelectElement.prototype, HTMLTextAreaElement.prototype,
+]) {
+  Object.defineProperty(proto, 'required', _reflectBooleanAttribute('required'));
+}
+Object.defineProperty(HTMLInputElement.prototype, 'pattern', {
+  get() { return this.getAttribute('pattern') || ''; },
+  set(value) { this.setAttribute('pattern', String(value)); },
+  enumerable: true,
+  configurable: true,
+});
+Object.defineProperty(HTMLInputElement.prototype, 'formNoValidate',
+  _reflectBooleanAttribute('formnovalidate'));
+Object.defineProperty(HTMLButtonElement.prototype, 'formNoValidate',
+  _reflectBooleanAttribute('formnovalidate'));
+Object.defineProperty(HTMLFormElement.prototype, 'noValidate',
+  _reflectBooleanAttribute('novalidate'));
+Object.defineProperties(HTMLFormElement.prototype, {
+  checkValidity: {
+    value: function checkValidity() { return _validateFormControls(this); },
+    writable: true, configurable: true,
+  },
+  reportValidity: {
+    value: function reportValidity() { return _validateFormControls(this); },
+    writable: true, configurable: true,
+  },
+});
+_markNative(HTMLFormElement.prototype.checkValidity);
+_markNative(HTMLFormElement.prototype.reportValidity);
 
 // Text selection on Element.prototype
 const _ns_selectionStart = new WeakMap();

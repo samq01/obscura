@@ -1,0 +1,257 @@
+name: Obscura Constraint Validation Hosted CI
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - fix/html-constraint-validation
+    paths:
+      - ".github/workflows/obscura-constraint-validation-hosted.yml"
+      - "crates/obscura-js/js/bootstrap.js"
+      - "crates/obscura-cdp/tests/constraint_validation.rs"
+      - "crates/obscura-cdp/tests/integration.rs"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: constraint-validation-hosted
+  cancel-in-progress: true
+
+env:
+  CARGO_BUILD_JOBS: "2"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+  OPENSSL_NO_VENDOR: "1"
+
+jobs:
+  hosted-source-validation:
+    name: Focused Rust/CDP source tests and render build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout exact PR source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: fix/html-constraint-validation
+          persist-credentials: false
+
+      - name: Verify checked-out source revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "SOURCE_SHA=$(git rev-parse HEAD)"
+          git status --short
+          test -z "$(git status --porcelain)"
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake libclang-dev libssl-dev llvm-dev pkg-config
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+
+      - name: Restore Cargo build cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: constraint-validation-hosted
+          cache-on-failure: true
+
+      - name: Repair incomplete V8 cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f target/release/gn_out/obj/librusty_v8.a || ! -s target/release/gn_out/obj/librusty_v8.a ]]; then
+            rm -f -- target/release/gn_out/obj/librusty_v8.a target/release/gn_out/obj/librusty_v8.sum
+            cargo clean --release -p v8
+          fi
+
+      - name: Run new constraint-validation CDP tests
+        shell: bash
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          cargo test --release -p obscura-cdp --test integration constraint_validation:: -- --nocapture
+
+      - name: Run form submission regression tests
+        shell: bash
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          cargo test --release -p obscura-cdp --test integration form_submission_ownership:: -- --nocapture
+          cargo test --release -p obscura-cdp --test integration form_submit_method_bypasses_listener:: -- --nocapture
+
+      - name: Build render-enabled CLI
+        shell: bash
+        timeout-minutes: 90
+        run: |
+          set -euo pipefail
+          cargo build --release -p obscura-cli --bins --features render
+          target/release/obscura --version
+      - name: Run synthetic multi-step application and upload regression
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          BIN="$GITHUB_WORKSPACE/target/release/obscura"
+          test -x "$BIN"
+          mkdir -p "$RUNNER_TEMP/obscura-synthetic-storage"
+          printf 'Synthetic CV fixture - not a real candidate document.\n' > "$RUNNER_TEMP/synthetic-cv.txt"
+          printf 'Synthetic cover letter fixture - local test only.\n' > "$RUNNER_TEMP/synthetic-cover.txt"
+          "$BIN" serve --host 127.0.0.1 --port 19278 --max-connections 8 --allow-private-network --allow-file-access --storage-dir "$RUNNER_TEMP/obscura-synthetic-storage" >"$RUNNER_TEMP/obscura-synthetic.log" 2>&1 &
+          ENGINE_PID=$!
+          cleanup(){ kill "$ENGINE_PID" 2>/dev/null || true; wait "$ENGINE_PID" 2>/dev/null || true; echo "=== ENGINE LOG ==="; cat "$RUNNER_TEMP/obscura-synthetic.log" || true; }
+          trap cleanup EXIT
+          READY=0
+          for i in $(seq 1 45); do
+            kill -0 "$ENGINE_PID" 2>/dev/null || { echo "ENGINE_START=FAIL"; exit 1; }
+            if curl -fsS http://127.0.0.1:19278/json/version -o "$RUNNER_TEMP/obscura-synthetic-version.json"; then READY=1; break; fi
+            sleep 1
+          done
+          test "$READY" = 1
+          export CDP_URL CV_PATH COVER_PATH
+          CDP_URL="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["webSocketDebuggerUrl"])' "$RUNNER_TEMP/obscura-synthetic-version.json")"
+          CV_PATH="$RUNNER_TEMP/synthetic-cv.txt"
+          COVER_PATH="$RUNNER_TEMP/synthetic-cover.txt"
+          env -u LD_PRELOAD node <<'NODE'
+          const http = require('node:http');
+          const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+          const html = [
+            '<!doctype html><meta charset="utf-8"><title>Local Synthetic Career Application</title>',
+            '<main id="step1"><h1>Step 1 - Profile</h1><form id="profile">',
+            '<label>Name <input id="name" name="name" required></label>',
+            '<label>Email <input id="email" name="email" type="email" required></label>',
+            '<button id="next1" type="submit">Continue</button></form></main>',
+            '<main id="step2" hidden><h1>Step 2 - Documents</h1><form id="documents">',
+            '<label>CV <input id="cv" name="cv" type="file" required></label>',
+            '<label>Cover letter <input id="cover" name="cover" type="file" required></label>',
+            '<label>Motivation <textarea id="motivation" name="motivation" required></textarea></label>',
+            '<button id="back1" type="button">Back</button><button id="next2" type="submit">Review</button></form></main>',
+            '<main id="step3" hidden><h1>Step 3 - Review</h1><p id="summary"></p>',
+            '<button id="edit" type="button">Edit</button><button id="submit" type="button">Submit to local fixture</button></main>',
+            '<script>',
+            'const show=n=>{for(let i=1;i<=3;i++)document.getElementById("step"+i).hidden=i!==n};',
+            'document.getElementById("profile").addEventListener("submit",e=>{e.preventDefault();show(2)});',
+            'document.getElementById("documents").addEventListener("submit",e=>{e.preventDefault();document.getElementById("summary").textContent=document.getElementById("name").value+" | "+document.getElementById("email").value;show(3)});',
+            'document.getElementById("back1").onclick=()=>show(1);',
+            'document.getElementById("edit").onclick=()=>show(2);',
+            'document.getElementById("submit").onclick=async()=>{const d=new FormData();d.append("name",document.getElementById("name").value);d.append("email",document.getElementById("email").value);d.append("motivation",document.getElementById("motivation").value);d.append("cv",document.getElementById("cv").files[0]);d.append("cover",document.getElementById("cover").files[0]);const r=await fetch("/submit",{method:"POST",body:d});document.body.dataset.submitted=(await r.json()).ok?"yes":"no"};',
+            '</script>'
+          ].join('');
+          let received={bytes:0,contentType:'',cookie:'',body:''};
+          const server=http.createServer((req,res)=>{
+            if(req.method==='POST'&&req.url==='/submit'){
+              const chunks=[];
+              req.on('data',chunk=>chunks.push(chunk));
+              req.on('end',()=>{
+                const body=Buffer.concat(chunks);
+                received.bytes=body.length;
+                received.contentType=req.headers['content-type']||'';
+                received.cookie=req.headers.cookie||'';
+                received.body=body.toString('latin1');
+                const ok=received.bytes>100 &&
+                  received.contentType.startsWith('multipart/form-data;') &&
+                  received.cookie.includes('synthetic_session=career-flow-1') &&
+                  received.body.includes('synthetic-cv.txt') &&
+                  received.body.includes('synthetic-cover.txt');
+                res.writeHead(200,{'content-type':'application/json'});
+                res.end(JSON.stringify({ok}));
+              });
+              return;
+            }
+            res.writeHead(200,{
+              'content-type':'text/html; charset=utf-8',
+              'set-cookie':'synthetic_session=career-flow-1; Path=/; HttpOnly; SameSite=Lax'
+            });
+            res.end(html);
+          });
+          let ws,seq=0;
+          const pending=new Map();
+          const send=(method,params={},sessionId)=>new Promise((resolve,reject)=>{
+            const id=++seq,timer=setTimeout(()=>{pending.delete(id);reject(Error('CDP timeout: '+method));},15000);
+            pending.set(id,{resolve:value=>{clearTimeout(timer);resolve(value);},reject:error=>{clearTimeout(timer);reject(error);}});
+            ws.send(JSON.stringify({id,method,params,...(sessionId?{sessionId}:{})}));
+          });
+          const evaluate=async(expression,sessionId)=>{
+            const result=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true},sessionId);
+            if(result.exceptionDetails)throw Error(result.exceptionDetails.exception?.description||result.exceptionDetails.text);
+            return result.result?.value;
+          };
+          (async()=>{
+            await new Promise(resolve=>server.listen(19279,'127.0.0.1',resolve));
+            ws=new WebSocket(process.env.CDP_URL);
+            ws.addEventListener('message',event=>{
+              const message=JSON.parse(event.data);
+              if(!message.id||!pending.has(message.id))return;
+              const item=pending.get(message.id);pending.delete(message.id);
+              message.error?item.reject(Error(JSON.stringify(message.error))):item.resolve(message.result);
+            });
+            await new Promise((resolve,reject)=>{
+              ws.addEventListener('open',resolve,{once:true});
+              ws.addEventListener('error',reject,{once:true});
+            });
+            const target=await send('Target.createTarget',{url:'http://127.0.0.1:19279/'});
+            const attached=await send('Target.attachToTarget',{targetId:target.targetId,flatten:true});
+            const session=attached.sessionId;
+            for(const method of ['Page.enable','Runtime.enable','DOM.enable'])await send(method,{},session);
+            let ready=false;
+            for(let i=0;i<40;i++){await sleep(100);ready=await evaluate('!!document.querySelector("#profile")',session);if(ready)break;}
+            if(!ready)throw Error('synthetic fixture did not load');
+            let pass=0,fail=0;
+            const check=(name,ok)=>{console.log('SYNTHETIC_'+name+'='+(ok?'PASS':'FAIL'));if(ok)pass++;else fail++;};
+            check('01_initial_step_visible',await evaluate('!document.querySelector("#step1").hidden',session));
+            check('02_required_name_exposed',await evaluate('document.querySelector("#name").required===true',session));
+            check('03_empty_name_invalid',await evaluate('!document.querySelector("#name").checkValidity()',session));
+            check('04_invalid_email_rejected',await evaluate('(document.querySelector("#name").value="Synthetic Candidate",document.querySelector("#email").value="not-an-email",!document.querySelector("#email").checkValidity())',session));
+            check('05_request_submit_blocked',await evaluate('(document.querySelector("#profile").requestSubmit(),document.querySelector("#step2").hidden)',session));
+            check('06_valid_email_accepted',await evaluate('(document.querySelector("#email").value="candidate@example.test",document.querySelector("#email").checkValidity())',session));
+            check('07_profile_step_transition',await evaluate('(document.querySelector("#profile").requestSubmit(),!document.querySelector("#step2").hidden)',session));
+            check('08_required_cv_input',await evaluate('document.querySelector("#cv").required===true',session));
+            check('09_required_cover_input',await evaluate('document.querySelector("#cover").required===true',session));
+            check('10_required_motivation',await evaluate('document.querySelector("#motivation").required===true',session));
+            check('11_empty_motivation_invalid',await evaluate('!document.querySelector("#motivation").checkValidity()',session));
+            const tree=await send('DOM.getDocument',{depth:-1,pierce:true},session);
+            const findNode=async selector=>(await send('DOM.querySelector',{nodeId:tree.root.nodeId,selector},session)).nodeId;
+            const cvNode=await findNode('#cv'),coverNode=await findNode('#cover');
+            check('12_cv_node_found',cvNode>0);
+            check('13_cover_node_found',coverNode>0);
+            await send('DOM.setFileInputFiles',{nodeId:cvNode,files:[process.env.CV_PATH]},session);
+            await send('DOM.setFileInputFiles',{nodeId:coverNode,files:[process.env.COVER_PATH]},session);
+            check('14_cv_file_attached',await evaluate('document.querySelector("#cv").files.length===1 && document.querySelector("#cv").files[0].name==="synthetic-cv.txt"',session));
+            check('15_cover_file_attached',await evaluate('document.querySelector("#cover").files.length===1 && document.querySelector("#cover").files[0].name==="synthetic-cover.txt"',session));
+            check('16_file_metadata_readable',await evaluate('document.querySelector("#cv").files[0].size>0 && document.querySelector("#cover").files[0].size>0',session));
+            check('17_fill_required_motivation',await evaluate('(document.querySelector("#motivation").value="Synthetic motivation",document.querySelector("#motivation").checkValidity())',session));
+            check('18_review_transition',await evaluate('(document.querySelector("#documents").requestSubmit(),!document.querySelector("#step3").hidden)',session));
+            check('19_review_summary',await evaluate('document.querySelector("#summary").textContent.includes("Synthetic Candidate")',session));
+            check('20_edit_previous_step',await evaluate('(document.querySelector("#edit").click(),!document.querySelector("#step2").hidden)',session));
+            check('21_fields_persist_after_edit',await evaluate('document.querySelector("#motivation").value==="Synthetic motivation"',session));
+            check('22_back_to_profile',await evaluate('(document.querySelector("#back1").click(),!document.querySelector("#step1").hidden)',session));
+            check('23_profile_persist_after_back',await evaluate('document.querySelector("#name").value==="Synthetic Candidate" && document.querySelector("#email").value==="candidate@example.test"',session));
+            check('24_return_to_documents',await evaluate('(document.querySelector("#profile").requestSubmit(),!document.querySelector("#step2").hidden)',session));
+            check('25_local_only_origin',await evaluate('location.hostname==="127.0.0.1"',session));
+            check('26_submit_control_exists',await evaluate('!!document.querySelector("#submit")',session));
+            check('27_local_fixture_submit_triggered',await evaluate('(document.querySelector("#submit").click(),true)',session));
+            for(let i=0;i<40;i++){await sleep(100);if(await evaluate('document.body.dataset.submitted==="yes"',session))break;}
+            check('28_multipart_upload_confirmed',await evaluate('document.body.dataset.submitted==="yes"',session));
+            check('29_session_cookie_preserved',received.cookie.includes('synthetic_session=career-flow-1'));
+            check('30_multipart_contains_both_synthetic_files',received.body.includes('synthetic-cv.txt')&&received.body.includes('synthetic-cover.txt'));
+            console.log('SYNTHETIC_APPLICATION_CASES='+(pass+fail));
+            console.log('SYNTHETIC_APPLICATION_PASSED='+pass);
+            console.log('SYNTHETIC_APPLICATION_FAILED='+fail);
+            console.log('SYNTHETIC_APPLICATION_RESULT='+(fail===0?'PASS':'FAIL'));
+            console.log('SYNTHETIC_UPLOAD_BYTES='+received.bytes);
+            console.log('EXTERNAL_EMPLOYER_SUBMISSION=NONE');
+            await send('Target.closeTarget',{targetId:target.targetId});
+            ws.close();server.close();
+            if(fail)process.exitCode=1;
+          })().catch(error=>{
+            console.error('SYNTHETIC_APPLICATION_HARNESS_ERROR');
+            console.error(error.stack||error);
+            try{ws?.close()}catch{}
+            server.close();
+            process.exitCode=1;
+          });
+          NODE
+
