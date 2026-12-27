@@ -59,6 +59,15 @@ jobs:
           shared-key: constraint-validation-hosted
           cache-on-failure: true
 
+      - name: Repair incomplete V8 cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f target/release/gn_out/obj/librusty_v8.a || ! -s target/release/gn_out/obj/librusty_v8.a ]]; then
+            rm -f -- target/release/gn_out/obj/librusty_v8.a target/release/gn_out/obj/librusty_v8.sum
+            cargo clean --release -p v8
+          fi
+
       - name: Run new constraint-validation CDP tests
         shell: bash
         timeout-minutes: 60
