@@ -22747,7 +22747,11 @@ function _calculateValidity(el) {
             let base = !Number.isNaN(min) ? min : NaN;
             if (Number.isNaN(base)) {
               const valueAttr = el.getAttribute('value');
-              base = valueAttr === null ? 0 : _validationNumber(type, valueAttr);
+              if (valueAttr !== null) base = _validationNumber(type, valueAttr);
+              // week step base defaults to 1970-W01 (whose Monday is
+              // 1969-12-29 UTC), not the Unix epoch.
+              else if (type === 'week') base = _validationNumber('week', '1970-W01');
+              else base = 0;
               if (Number.isNaN(base)) base = 0;
             }
             const quotient = (number - base) / (step * scale);
@@ -22788,8 +22792,17 @@ function _validityObject(el) {
   return validity;
 }
 
+function _isValidityControl(el) {
+  return !!el && el.nodeType === 1 &&
+    el.namespaceURI === 'http://www.w3.org/1999/xhtml' &&
+    (el.localName === 'input' || el.localName === 'select' ||
+     el.localName === 'textarea' || el.localName === 'button' ||
+     el.localName === 'fieldset' || el.localName === 'output');
+}
+
 function _checkValidityForElement(el) {
-  if (!el || !_validationCandidate(el)) return true;
+  if (!_isValidityControl(el)) throw new TypeError('Illegal invocation');
+  if (!_validationCandidate(el)) return true;
   if (_validityObject(el).valid) return true;
   // invalid is cancelable and non-bubbling. Native validation popups are not
   // available in this headless engine, so reportValidity shares this algorithm.
@@ -22849,7 +22862,7 @@ const _validityDescriptors = {
   },
   setCustomValidity: {
     value: function setCustomValidity(message) {
-      if (!this || typeof this.localName !== 'string') throw new TypeError('Illegal invocation');
+      if (!_isValidityControl(this)) throw new TypeError('Illegal invocation');
       const value = String(message);
       if (value === '') _ns_customValidityMsg.delete(this);
       else _ns_customValidityMsg.set(this, value);
