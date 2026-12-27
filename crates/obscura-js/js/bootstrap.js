@@ -22925,6 +22925,12 @@ for (const proto of [
 ]) {
   Object.defineProperty(proto, 'required', _reflectBooleanAttribute('required'));
 }
+Object.defineProperty(HTMLInputElement.prototype, 'pattern', {
+  get() { return this.getAttribute('pattern') || ''; },
+  set(value) { this.setAttribute('pattern', String(value)); },
+  enumerable: true,
+  configurable: true,
+});
 Object.defineProperty(HTMLInputElement.prototype, 'formNoValidate',
   _reflectBooleanAttribute('formnovalidate'));
 Object.defineProperty(HTMLButtonElement.prototype, 'formNoValidate',
