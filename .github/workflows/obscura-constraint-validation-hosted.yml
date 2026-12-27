@@ -112,7 +112,7 @@ jobs:
           done
           test "$READY" = 1
           export CDP_URL CV_PATH COVER_PATH
-          CDP_URL="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["webSocketDebuggerUrl"]' "$RUNNER_TEMP/obscura-synthetic-version.json")"
+          CDP_URL="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["webSocketDebuggerUrl"])' "$RUNNER_TEMP/obscura-synthetic-version.json")"
           CV_PATH="$RUNNER_TEMP/synthetic-cv.txt"
           COVER_PATH="$RUNNER_TEMP/synthetic-cover.txt"
           env -u LD_PRELOAD node <<'NODE'
