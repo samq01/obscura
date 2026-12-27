@@ -35,6 +35,7 @@ integration_tests!(
     concurrent_connections_heavy_page,
     concurrent_navigations,
     concurrent_navigations_with_fetch,
+    constraint_validation,
     concurrent_page_isolation,
     connection_storage_isolation,
     control_plane_unblocked,
