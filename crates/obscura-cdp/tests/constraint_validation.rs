@@ -135,6 +135,14 @@ async fn control_validity_is_live_and_dispatches_invalid_events() {
           const radioRequired = get('radioRequired');
           const radioPeer = get('radioPeer');
           const radioOptional = get('radioOptional');
+          const looseRadio = document.createElement('input');
+          looseRadio.type = 'RADIO';
+          looseRadio.name = 'loose-group';
+          looseRadio.required = true;
+          const looseRadioPeer = document.createElement('input');
+          looseRadioPeer.type = 'radio';
+          looseRadioPeer.name = 'loose-group';
+          document.body.append(looseRadio, looseRadioPeer);
           const textarea = get('message');
           const select = get('choice');
           required.setCustomValidity('Custom message');
@@ -160,6 +168,8 @@ async fn control_validity_is_live_and_dispatches_invalid_events() {
             radioRequiredMissing: radioRequired.validity.valueMissing,
             radioPeerMissing: radioPeer.validity.valueMissing,
             radioOptionalMissing: radioOptional.validity.valueMissing,
+            looseRadioMissing: looseRadio.validity.valueMissing,
+            looseRadioPeerMissing: looseRadioPeer.validity.valueMissing,
             textareaMissing: textarea.validity.valueMissing,
             selectMissing: select.validity.valueMissing,
             custom, customCleared: [required.validity.customError, required.validity.valid],
@@ -202,6 +212,8 @@ async fn control_validity_is_live_and_dispatches_invalid_events() {
     assert_eq!(value["radioRequiredMissing"], true);
     assert_eq!(value["radioPeerMissing"], true);
     assert_eq!(value["radioOptionalMissing"], false);
+    assert_eq!(value["looseRadioMissing"], true);
+    assert_eq!(value["looseRadioPeerMissing"], true);
     assert_eq!(value["textareaMissing"], true);
     assert_eq!(value["selectMissing"], true);
     assert_eq!(value["custom"], json!({"flag":true,"valid":false,"message":"Custom message"}));
