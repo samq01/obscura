@@ -1,0 +1,200 @@
+//! Regression coverage for HTML constraint validation through the page's JS
+//! surface. All forms are local fixtures; no external form is submitted.
+use obscura_cdp::dispatch::{dispatch, CdpContext};
+use obscura_cdp::types::CdpRequest;
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+
+async fn cdp(ctx: &mut CdpContext, id: u64, method: &str, params: Value, session: &str) -> Value {
+    let response = dispatch(&CdpRequest {
+        id,
+        method: method.into(),
+        params,
+        session_id: Some(session.into()),
+    }, ctx).await;
+    assert!(response.error.is_none(), "{method}: {:?}", response.error);
+    let result = response.result.expect("CDP result");
+    assert!(result["exceptionDetails"].is_null(), "{method}: {result}");
+    result
+}
+
+async fn page(html: &'static str, session: &'static str)
+    -> (CdpContext, String, JoinHandle<()>)
+{
+    std::env::set_var("OBSCURA_ALLOW_PRIVATE_NETWORK", "1");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        loop {
+            let mut chunk = [0u8; 4096];
+            let count = socket.read(&mut chunk).await.unwrap();
+            assert_ne!(count, 0, "request ended before headers");
+            request.extend_from_slice(&chunk[..count]);
+            if request.windows(4).any(|part| part == b"\r\n\r\n") { break; }
+            assert!(request.len() < 1024 * 1024, "request headers too large");
+        }
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            html.len(), html
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+    });
+    let mut ctx = CdpContext::new();
+    let page_id = ctx.create_page();
+    ctx.sessions.insert(session.into(), page_id.clone());
+    cdp(&mut ctx, 1, "Page.navigate",
+        json!({"url":format!("http://{address}/fixture"),"waitUntil":"load"}), session).await;
+    (ctx, page_id, server)
+}
+
+fn json_value(result: &Value) -> Value {
+    serde_json::from_str(result["result"]["value"].as_str().expect("JSON string from page"))
+        .expect("valid JSON from page")
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn control_validity_is_live_and_dispatches_invalid_events() {
+    let html = r#"<!doctype html><form id="f">
+      <input id="required" required>
+      <input id="email" type="email">
+      <input id="pattern" pattern="[A-Z]{3}">
+      <input id="number" type="number" min="2" max="8" step="2">
+      <input id="disabled" required disabled>
+      <input id="readonly" required readonly>
+      <input id="hidden" type="hidden" required>
+      <input id="check" type="checkbox" required>
+      <textarea id="message" required></textarea>
+      <select id="choice" required><option value="">Choose</option><option value="yes">Yes</option></select>
+    </form>"#;
+    let (mut ctx, _page_id, server) = page(html, "validation-1").await;
+    server.await.unwrap();
+    let result = cdp(&mut ctx, 2, "Runtime.evaluate", json!({
+        "expression": r#"(() => {
+          const get = id => document.getElementById(id);
+          const required = get('required');
+          let invalidEvents = [];
+          required.addEventListener('invalid', event =>
+            invalidEvents.push({bubbles:event.bubbles, cancelable:event.cancelable}));
+          const initial = {
+            required: required.required,
+            willValidate: required.willValidate,
+            valueMissing: required.validity.valueMissing,
+            valid: required.validity.valid,
+            check: required.checkValidity(),
+            invalidEvents: invalidEvents.length,
+            eventBubbles: invalidEvents[0] && invalidEvents[0].bubbles,
+            eventCancelable: invalidEvents[0] && invalidEvents[0].cancelable
+          };
+          required.value = 'present';
+          const afterValue = {
+            valueMissing: required.validity.valueMissing,
+            valid: required.validity.valid,
+            check: required.checkValidity()
+          };
+          const email = get('email'); email.value = 'not-an-email';
+          const pattern = get('pattern'); pattern.value = 'abc';
+          const number = get('number'); number.value = '3';
+          const disabled = get('disabled');
+          const readonly = get('readonly');
+          const hidden = get('hidden');
+          const checkbox = get('check');
+          const textarea = get('message');
+          const select = get('choice');
+          required.setCustomValidity('Custom message');
+          const custom = {
+            flag: required.validity.customError,
+            valid: required.validity.valid,
+            message: required.validationMessage
+          };
+          required.setCustomValidity('');
+          return JSON.stringify({
+            initial, afterValue,
+            emailMismatch: email.validity.typeMismatch,
+            patternMismatch: pattern.validity.patternMismatch,
+            stepMismatch: number.validity.stepMismatch,
+            disabled: [disabled.willValidate, disabled.checkValidity()],
+            readonly: [readonly.willValidate, readonly.checkValidity()],
+            hidden: [hidden.willValidate, hidden.checkValidity()],
+            checkboxMissing: checkbox.validity.valueMissing,
+            textareaMissing: textarea.validity.valueMissing,
+            selectMissing: select.validity.valueMissing,
+            custom, customCleared: [required.validity.customError, required.validity.valid],
+            requiredDoesNotReflectOnDiv: !('required' in document.createElement('div'))
+          });
+        })()"#,
+        "returnByValue": true
+    }), "validation-1").await;
+    let value = json_value(&result);
+    assert_eq!(value["initial"]["required"], true);
+    assert_eq!(value["initial"]["willValidate"], true);
+    assert_eq!(value["initial"]["valueMissing"], true);
+    assert_eq!(value["initial"]["valid"], false);
+    assert_eq!(value["initial"]["check"], false);
+    assert_eq!(value["initial"]["invalidEvents"], 1);
+    assert_eq!(value["initial"]["eventBubbles"], false);
+    assert_eq!(value["initial"]["eventCancelable"], true);
+    assert_eq!(value["afterValue"], json!({"valueMissing":false,"valid":true,"check":true}));
+    assert_eq!(value["emailMismatch"], true);
+    assert_eq!(value["patternMismatch"], true);
+    assert_eq!(value["stepMismatch"], true);
+    assert_eq!(value["disabled"], json!([false,true]));
+    assert_eq!(value["readonly"], json!([false,true]));
+    assert_eq!(value["hidden"], json!([false,true]));
+    assert_eq!(value["checkboxMissing"], true);
+    assert_eq!(value["textareaMissing"], true);
+    assert_eq!(value["selectMissing"], true);
+    assert_eq!(value["custom"], json!({"flag":true,"valid":false,"message":"Custom message"}));
+    assert_eq!(value["customCleared"], json!([false,true]));
+    assert_eq!(value["requiredDoesNotReflectOnDiv"], true);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn request_submit_validates_before_submit_and_honours_bypass_flags() {
+    let html = r#"<!doctype html><form id="f">
+      <input id="required" name="required" required>
+      <button id="normal" type="submit">Send</button>
+      <button id="skip" type="submit" formnovalidate>Skip validation</button>
+    </form>"#;
+    let (mut ctx, _page_id, server) = page(html, "validation-2").await;
+    server.await.unwrap();
+    let result = cdp(&mut ctx, 2, "Runtime.evaluate", json!({
+        "expression": r#"(() => {
+          const form = document.getElementById('f');
+          const required = document.getElementById('required');
+          const skip = document.getElementById('skip');
+          let invalidEvents = 0;
+          let submitEvents = 0;
+          required.addEventListener('invalid', () => invalidEvents++);
+          form.addEventListener('submit', event => { submitEvents++; event.preventDefault(); });
+          const first = form.requestSubmit();
+          const afterInvalid = [submitEvents, invalidEvents, form.checkValidity()];
+          required.value = 'ok';
+          form.requestSubmit();
+          const afterValid = [submitEvents, invalidEvents];
+          required.value = '';
+          form.noValidate = true;
+          form.requestSubmit();
+          const afterNoValidate = [submitEvents, invalidEvents, form.noValidate, form.hasAttribute('novalidate')];
+          form.noValidate = false;
+          form.requestSubmit(skip);
+          return JSON.stringify({
+            afterInvalid, afterValid, afterNoValidate,
+            afterFormNoValidate: [submitEvents, invalidEvents, skip.formNoValidate, skip.hasAttribute('formnovalidate')],
+            formNoValidateReflection: skip.formNoValidate,
+            formRequiredStillInvalid: form.checkValidity()
+          });
+        })()"#,
+        "returnByValue": true
+    }), "validation-2").await;
+    let value = json_value(&result);
+    assert_eq!(value["afterInvalid"], json!([0,1,false]));
+    assert_eq!(value["afterValid"], json!([1,1]));
+    assert_eq!(value["afterNoValidate"], json!([2,1,true,true]));
+    assert_eq!(value["afterFormNoValidate"], json!([3,1,true,true]));
+    assert_eq!(value["formNoValidateReflection"], true);
+    assert_eq!(value["formRequiredStillInvalid"], false);
+}
