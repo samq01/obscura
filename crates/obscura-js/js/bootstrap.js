@@ -22694,7 +22694,8 @@ function _calculateValidity(el) {
           const first = options[0] || null;
           const displaySize = Math.max(1, parseInt(el.getAttribute('size') || '1', 10) || 1);
           const placeholder = !!first && selected === first && first.value === '' &&
-            !first.disabled && displaySize === 1;
+            (!first.parentElement || first.parentElement.localName !== 'optgroup') &&
+            displaySize === 1;
           state.valueMissing = !selected || placeholder;
         }
       } else if (tag === 'textarea') {
