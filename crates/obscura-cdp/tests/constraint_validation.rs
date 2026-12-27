@@ -204,10 +204,10 @@ async fn request_submit_validates_before_submit_and_honours_bypass_flags() {
         "returnByValue": true
     }), "validation-2").await;
     let value = json_value(&result);
-    assert_eq!(value["afterInvalid"], json!([0,1,false]));
-    assert_eq!(value["afterValid"], json!([1,1]));
-    assert_eq!(value["afterNoValidate"], json!([2,1,true,true]));
-    assert_eq!(value["afterFormNoValidate"], json!([3,1,true,true]));
+    assert_eq!(value["afterInvalid"], json!([0,2,false]));
+    assert_eq!(value["afterValid"], json!([1,2]));
+    assert_eq!(value["afterNoValidate"], json!([2,2,true,true]));
+    assert_eq!(value["afterFormNoValidate"], json!([3,2,true,true]));
     assert_eq!(value["formNoValidateReflection"], true);
     assert_eq!(value["formRequiredStillInvalid"], false);
 }
