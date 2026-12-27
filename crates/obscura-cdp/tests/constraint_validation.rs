@@ -71,7 +71,7 @@ async fn control_validity_is_live_and_dispatches_invalid_events() {
       <input id="radioPeer" type="radio" name="choices">
       <input id="radioOptional" type="radio" name="optional">
       <textarea id="message" required></textarea>
-      <select id="choice" required><option value="">Choose</option><option value="yes">Yes</option></select>
+      <select id="choice" required><option value="" disabled>Choose</option><option value="yes">Yes</option></select>
     </form>"#;
     let (mut ctx, _page_id, server) = page(html, "validation-1").await;
     server.await.unwrap();
