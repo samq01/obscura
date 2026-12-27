@@ -64,6 +64,8 @@ async fn control_validity_is_live_and_dispatches_invalid_events() {
       <input id="pattern" pattern="[A-Z]{3}">
       <input id="number" type="number" min="2" max="8" step="2">
       <input id="disabled" required disabled>
+      <fieldset disabled><legend><input id="legendControl" required></legend><input id="fieldsetControl" required></fieldset>
+      <datalist id="choices"><input id="datalistControl" required></datalist>
       <input id="readonly" required readonly>
       <input id="hidden" type="hidden" required>
       <input id="check" type="checkbox" required>
@@ -104,6 +106,9 @@ async fn control_validity_is_live_and_dispatches_invalid_events() {
           const pattern = get('pattern'); pattern.value = 'abc';
           const number = get('number'); number.value = '3';
           const disabled = get('disabled');
+          const legendControl = get('legendControl');
+          const fieldsetControl = get('fieldsetControl');
+          const datalistControl = get('datalistControl');
           const readonly = get('readonly');
           const hidden = get('hidden');
           const checkbox = get('check');
@@ -125,6 +130,8 @@ async fn control_validity_is_live_and_dispatches_invalid_events() {
             patternMismatch: pattern.validity.patternMismatch,
             stepMismatch: number.validity.stepMismatch,
             disabled: [disabled.willValidate, disabled.checkValidity()],
+            fieldsetLegendExemption: [legendControl.willValidate, fieldsetControl.willValidate, fieldsetControl.checkValidity()],
+            datalistBarred: [datalistControl.willValidate, datalistControl.checkValidity()],
             readonly: [readonly.willValidate, readonly.checkValidity()],
             hidden: [hidden.willValidate, hidden.checkValidity()],
             checkboxMissing: checkbox.validity.valueMissing,
@@ -162,6 +169,8 @@ async fn control_validity_is_live_and_dispatches_invalid_events() {
     assert_eq!(value["patternMismatch"], true);
     assert_eq!(value["stepMismatch"], true);
     assert_eq!(value["disabled"], json!([false,true]));
+    assert_eq!(value["fieldsetLegendExemption"], json!([true,false,true]));
+    assert_eq!(value["datalistBarred"], json!([false,true]));
     assert_eq!(value["readonly"], json!([false,true]));
     assert_eq!(value["hidden"], json!([false,true]));
     assert_eq!(value["checkboxMissing"], true);
