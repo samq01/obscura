@@ -125,6 +125,9 @@ async fn control_validity_is_live_and_dispatches_invalid_events() {
             fakeGetterRejected = error instanceof TypeError;
           }
           const number = get('number'); number.value = '3';
+          const badNumber = document.createElement('input');
+          badNumber.type = 'number';
+          badNumber.value = 'not-a-number';
           const disabled = get('disabled');
           const legendControl = get('legendControl');
           const fieldsetControl = get('fieldsetControl');
@@ -159,6 +162,7 @@ async fn control_validity_is_live_and_dispatches_invalid_events() {
             fakeBrandRejected, fakeGetterRejected,
             patternMismatch: pattern.validity.patternMismatch,
             stepMismatch: number.validity.stepMismatch,
+            badInput: badNumber.validity.badInput,
             disabled: [disabled.willValidate, disabled.checkValidity()],
             fieldsetLegendExemption: [legendControl.willValidate, fieldsetControl.willValidate, fieldsetControl.checkValidity()],
             datalistBarred: [datalistControl.willValidate, datalistControl.checkValidity()],
@@ -203,6 +207,7 @@ async fn control_validity_is_live_and_dispatches_invalid_events() {
     assert_eq!(value["fakeGetterRejected"], true);
     assert_eq!(value["patternMismatch"], true);
     assert_eq!(value["stepMismatch"], true);
+    assert_eq!(value["badInput"], true);
     assert_eq!(value["disabled"], json!([false,true]));
     assert_eq!(value["fieldsetLegendExemption"], json!([true,false,true]));
     assert_eq!(value["datalistBarred"], json!([false,true]));
