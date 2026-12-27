@@ -261,9 +261,14 @@ async fn request_submit_validates_before_submit_and_honours_bypass_flags() {
           form.requestSubmit(skip);
           const afterButtonNoValidate = [submitEvents, invalidEvents, skip.formNoValidate];
           form.requestSubmit(skipInput);
+          let submitMethodCalls = 0;
+          form._navigateSubmit = () => { submitMethodCalls++; };
+          form.submit();
+          const afterSubmitMethod = [submitEvents, invalidEvents, submitMethodCalls];
           return JSON.stringify({
             afterInvalid, afterValid, afterNoValidate, afterButtonNoValidate,
             afterInputNoValidate: [submitEvents, invalidEvents, skipInput.formNoValidate, skipInput.hasAttribute('formnovalidate')],
+            afterSubmitMethod,
             afterFormNoValidate: [submitEvents, invalidEvents, skip.formNoValidate, skip.hasAttribute('formnovalidate')],
             formNoValidateReflection: skip.formNoValidate,
             formRequiredStillInvalid: form.checkValidity()
@@ -277,6 +282,7 @@ async fn request_submit_validates_before_submit_and_honours_bypass_flags() {
     assert_eq!(value["afterNoValidate"], json!([2,2,true,true]));
     assert_eq!(value["afterButtonNoValidate"], json!([3,2,true]));
     assert_eq!(value["afterInputNoValidate"], json!([4,2,true,true]));
+    assert_eq!(value["afterSubmitMethod"], json!([4,2,1]));
     assert_eq!(value["afterFormNoValidate"], json!([4,2,true,true]));
     assert_eq!(value["formNoValidateReflection"], true);
     assert_eq!(value["formRequiredStillInvalid"], false);
