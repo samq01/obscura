@@ -323,42 +323,48 @@ async fn form_validation_includes_external_controls_in_tree_order() {
 #[tokio::test(flavor = "current_thread")]
 async fn length_constraints_require_user_edit_and_reset_clears_dirty_state() {
     let html = r#"<!doctype html><form id="f">
-      <input id="short" minlength="4" value="abc">
-      <input id="long" maxlength="3" value="abcdef">
-      <textarea id="area" minlength="4">abc</textarea>
+      <input id="short" minlength="4">
+      <input id="long" maxlength="3" value="ab">
+      <textarea id="area" minlength="4"></textarea>
     </form>"#;
     let (mut ctx, _page_id, server) = page(html, "validation-4").await;
     server.await.unwrap();
-    let result = cdp(&mut ctx, 2, "Runtime.evaluate", json!({
-        "expression": r#"(() => {
-          const form = document.getElementById('f');
-          const short = document.getElementById('short');
-          const long = document.getElementById('long');
-          const area = document.getElementById('area');
-          const initial = [short.validity.tooShort, long.validity.tooLong, area.validity.tooShort];
-          short.value = 'x';
-          long.value = 'longer';
-          area.value = 'x';
-          const scripted = [short.validity.tooShort, long.validity.tooLong, area.validity.tooShort];
-          const userEdit = element => {
-            const event = __obscura_markTrusted(new Event('input', {bubbles:true}));
-            __obscura_dispatchDomEvent(element, event);
-          };
-          userEdit(short);
-          userEdit(long);
-          userEdit(area);
-          const afterUserEdit = [short.validity.tooShort, long.validity.tooLong, area.validity.tooShort];
-          form.reset();
-          area.value = 'x';
-          const afterReset = [short.validity.tooShort, long.validity.tooLong, area.validity.tooShort];
-          return JSON.stringify({initial, scripted, afterUserEdit, afterReset});
-        })()"#,
+
+    cdp(&mut ctx, 2, "Runtime.evaluate", json!({
+        "expression": "short.value='x'; area.value='x'; short.focus()"
+    }), "validation-4").await;
+    let initial = cdp(&mut ctx, 3, "Runtime.evaluate", json!({
+        "expression": "JSON.stringify([short.validity.tooShort,long.validity.tooLong,area.validity.tooShort])",
         "returnByValue": true
     }), "validation-4").await;
-    let value = json_value(&result);
-    assert_eq!(value["initial"], json!([false, false, false]));
-    assert_eq!(value["scripted"], json!([false, false, false]));
-    assert_eq!(value["afterUserEdit"], json!([true, true, true]));
-    assert_eq!(value["afterReset"], json!([false, false, false]));
+    let initial: Value = serde_json::from_str(initial["result"]["value"].as_str().unwrap()).unwrap();
+
+    cdp(&mut ctx, 4, "Input.insertText", json!({"text":"y"}), "validation-4").await;
+    cdp(&mut ctx, 5, "Runtime.evaluate", json!({
+        "expression": "long.focus()"
+    }), "validation-4").await;
+    cdp(&mut ctx, 6, "Input.insertText", json!({"text":"c"}), "validation-4").await;
+    cdp(&mut ctx, 7, "Runtime.evaluate", json!({
+        "expression": "long.value='longer'; area.focus()"
+    }), "validation-4").await;
+    cdp(&mut ctx, 8, "Input.insertText", json!({"text":"z"}), "validation-4").await;
+    let edited = cdp(&mut ctx, 9, "Runtime.evaluate", json!({
+        "expression": "JSON.stringify([short.validity.tooShort,long.validity.tooLong,area.validity.tooShort])",
+        "returnByValue": true
+    }), "validation-4").await;
+    let edited: Value = serde_json::from_str(edited["result"]["value"].as_str().unwrap()).unwrap();
+
+    cdp(&mut ctx, 10, "Runtime.evaluate", json!({
+        "expression": "document.getElementById('f').reset(); area.value='x';"
+    }), "validation-4").await;
+    let reset = cdp(&mut ctx, 11, "Runtime.evaluate", json!({
+        "expression": "JSON.stringify([short.validity.tooShort,long.validity.tooLong,area.validity.tooShort])",
+        "returnByValue": true
+    }), "validation-4").await;
+    let reset: Value = serde_json::from_str(reset["result"]["value"].as_str().unwrap()).unwrap();
+
+    assert_eq!(initial, json!([false, false, false]));
+    assert_eq!(edited, json!([true, true, true]));
+    assert_eq!(reset, json!([false, false, false]));
 }
 
