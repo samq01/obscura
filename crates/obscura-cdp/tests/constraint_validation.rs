@@ -106,6 +106,9 @@ async fn control_validity_is_live_and_dispatches_invalid_events() {
           const malformedEmail = get('email').cloneNode();
           malformedEmail.value = 'a..b@example.test';
           const pattern = get('pattern'); pattern.value = 'abc';
+          const patternSuffixNewline = document.createElement('input');
+          patternSuffixNewline.pattern = '[A-Z]{3}';
+          patternSuffixNewline.value = 'ABC\n';
           const fakeControl = {
             nodeType: 1, localName: 'input',
             namespaceURI: 'http://www.w3.org/1999/xhtml', _nid: -1
@@ -161,6 +164,7 @@ async fn control_validity_is_live_and_dispatches_invalid_events() {
             malformedEmailMismatch: malformedEmail.validity.typeMismatch,
             fakeBrandRejected, fakeGetterRejected,
             patternMismatch: pattern.validity.patternMismatch,
+            patternSuffixNewlineMismatch: patternSuffixNewline.validity.patternMismatch,
             stepMismatch: number.validity.stepMismatch,
             badInput: badNumber.validity.badInput,
             disabled: [disabled.willValidate, disabled.checkValidity()],
@@ -206,6 +210,7 @@ async fn control_validity_is_live_and_dispatches_invalid_events() {
     assert_eq!(value["fakeBrandRejected"], true);
     assert_eq!(value["fakeGetterRejected"], true);
     assert_eq!(value["patternMismatch"], true);
+    assert_eq!(value["patternSuffixNewlineMismatch"], true);
     assert_eq!(value["stepMismatch"], true);
     assert_eq!(value["badInput"], true);
     assert_eq!(value["disabled"], json!([false,true]));
