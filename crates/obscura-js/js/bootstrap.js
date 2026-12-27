@@ -22731,7 +22731,7 @@ function _calculateValidity(el) {
         const pattern = el.getAttribute('pattern') || '';
         if (pattern !== '') {
           try {
-            state.patternMismatch = !(new RegExp('^(?:' + pattern + ')(?![\s\S])', 'u')).test(value);
+            state.patternMismatch = !(new RegExp('^(?:' + pattern + ')(?![\\s\\S])', 'u')).test(value);
           } catch (_) {
             // Invalid HTML patterns are ignored rather than making the control invalid.
           }
