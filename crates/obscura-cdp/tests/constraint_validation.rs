@@ -229,6 +229,7 @@ async fn request_submit_validates_before_submit_and_honours_bypass_flags() {
       <input id="required" name="required" required>
       <button id="normal" type="submit">Send</button>
       <button id="skip" type="submit" formnovalidate>Skip validation</button>
+      <input id="skipInput" type="submit" formnovalidate>
     </form>"#;
     let (mut ctx, _page_id, server) = page(html, "validation-2").await;
     server.await.unwrap();
@@ -237,6 +238,7 @@ async fn request_submit_validates_before_submit_and_honours_bypass_flags() {
           const form = document.getElementById('f');
           const required = document.getElementById('required');
           const skip = document.getElementById('skip');
+          const skipInput = document.getElementById('skipInput');
           let invalidEvents = 0;
           let submitEvents = 0;
           required.addEventListener('invalid', () => invalidEvents++);
@@ -252,8 +254,11 @@ async fn request_submit_validates_before_submit_and_honours_bypass_flags() {
           const afterNoValidate = [submitEvents, invalidEvents, form.noValidate, form.hasAttribute('novalidate')];
           form.noValidate = false;
           form.requestSubmit(skip);
+          const afterButtonNoValidate = [submitEvents, invalidEvents, skip.formNoValidate];
+          form.requestSubmit(skipInput);
           return JSON.stringify({
-            afterInvalid, afterValid, afterNoValidate,
+            afterInvalid, afterValid, afterNoValidate, afterButtonNoValidate,
+            afterInputNoValidate: [submitEvents, invalidEvents, skipInput.formNoValidate, skipInput.hasAttribute('formnovalidate')],
             afterFormNoValidate: [submitEvents, invalidEvents, skip.formNoValidate, skip.hasAttribute('formnovalidate')],
             formNoValidateReflection: skip.formNoValidate,
             formRequiredStillInvalid: form.checkValidity()
@@ -265,7 +270,9 @@ async fn request_submit_validates_before_submit_and_honours_bypass_flags() {
     assert_eq!(value["afterInvalid"], json!([0,2,false]));
     assert_eq!(value["afterValid"], json!([1,2]));
     assert_eq!(value["afterNoValidate"], json!([2,2,true,true]));
-    assert_eq!(value["afterFormNoValidate"], json!([3,2,true,true]));
+    assert_eq!(value["afterButtonNoValidate"], json!([3,2,true]));
+    assert_eq!(value["afterInputNoValidate"], json!([4,2,true,true]));
+    assert_eq!(value["afterFormNoValidate"], json!([4,2,true,true]));
     assert_eq!(value["formNoValidateReflection"], true);
     assert_eq!(value["formRequiredStillInvalid"], false);
 }
