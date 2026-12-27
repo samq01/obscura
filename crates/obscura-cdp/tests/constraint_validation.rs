@@ -331,34 +331,34 @@ async fn length_constraints_require_user_edit_and_reset_clears_dirty_state() {
     server.await.unwrap();
 
     cdp(&mut ctx, 2, "Runtime.evaluate", json!({
-        "expression": "short.value='x'; area.value='x'; short.focus()"
+        "expression": "document.getElementById('short').value='x'; document.getElementById('area').value='x'; document.getElementById('short').focus()"
     }), "validation-4").await;
     let initial = cdp(&mut ctx, 3, "Runtime.evaluate", json!({
-        "expression": "JSON.stringify([short.validity.tooShort,long.validity.tooLong,area.validity.tooShort])",
+        "expression": "JSON.stringify([document.getElementById('short').validity.tooShort,document.getElementById('long').validity.tooLong,document.getElementById('area').validity.tooShort])",
         "returnByValue": true
     }), "validation-4").await;
     let initial: Value = serde_json::from_str(initial["result"]["value"].as_str().unwrap()).unwrap();
 
     cdp(&mut ctx, 4, "Input.insertText", json!({"text":"y"}), "validation-4").await;
     cdp(&mut ctx, 5, "Runtime.evaluate", json!({
-        "expression": "long.focus()"
+        "expression": "document.getElementById('long').focus()"
     }), "validation-4").await;
     cdp(&mut ctx, 6, "Input.insertText", json!({"text":"c"}), "validation-4").await;
     cdp(&mut ctx, 7, "Runtime.evaluate", json!({
-        "expression": "long.value='longer'; area.focus()"
+        "expression": "document.getElementById('long').value='longer'; document.getElementById('area').focus()"
     }), "validation-4").await;
     cdp(&mut ctx, 8, "Input.insertText", json!({"text":"z"}), "validation-4").await;
     let edited = cdp(&mut ctx, 9, "Runtime.evaluate", json!({
-        "expression": "JSON.stringify([short.validity.tooShort,long.validity.tooLong,area.validity.tooShort])",
+        "expression": "JSON.stringify([document.getElementById('short').validity.tooShort,document.getElementById('long').validity.tooLong,document.getElementById('area').validity.tooShort])",
         "returnByValue": true
     }), "validation-4").await;
     let edited: Value = serde_json::from_str(edited["result"]["value"].as_str().unwrap()).unwrap();
 
     cdp(&mut ctx, 10, "Runtime.evaluate", json!({
-        "expression": "document.getElementById('f').reset(); area.value='x';"
+        "expression": "document.getElementById('f').reset(); document.getElementById('area').value='x';"
     }), "validation-4").await;
     let reset = cdp(&mut ctx, 11, "Runtime.evaluate", json!({
-        "expression": "JSON.stringify([short.validity.tooShort,long.validity.tooLong,area.validity.tooShort])",
+        "expression": "JSON.stringify([document.getElementById('short').validity.tooShort,document.getElementById('long').validity.tooLong,document.getElementById('area').validity.tooShort])",
         "returnByValue": true
     }), "validation-4").await;
     let reset: Value = serde_json::from_str(reset["result"]["value"].as_str().unwrap()).unwrap();
